@@ -37,6 +37,12 @@ class ExtractionTests(unittest.TestCase):
             with self.subTest(description=description), self.assertRaises(wrapper.WrapperError):
                 wrapper.extract_documents(description)
 
+    def test_three_letter_document_type_is_accepted(self):
+        self.assertEqual(
+            wrapper.extract_documents("NOTE-ABC-123456-01-2"),
+            [{"doc_no": "123456", "rev": "002"}],
+        )
+
     def test_metadata_classifies_documents_by_type_and_line(self):
         description = (
             "NOTE-TESC-34409523-01-9_extra.pdf\n"

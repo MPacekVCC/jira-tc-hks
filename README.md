@@ -41,11 +41,11 @@ network access. Git records a specific submodule commit in this repository,
 even though runs update the checkout.
 
 Filenames must have the form `NOTE-TYPE-DOCUMENT-SHEET-REVISION` using `-` or
-`_` separators. TYPE is four letters; document number, sheet and revision are
-digits. The document number can have at most eight digits, and the revision at
-most three; shorter revisions are padded with leading zeros. Optional suffixes
-are ignored. Duplicate document and revision pairs are downloaded once. At
-least one matching filename is required.
+`_` separators. TYPE is three or four letters; document number, sheet and
+revision are digits. The document number can have at most eight digits, and the
+revision at most three; shorter revisions are padded with leading zeros.
+Optional suffixes are ignored. Duplicate document and revision pairs are
+downloaded once. At least one matching filename is required.
 
 `metadata.json` contains a `review_id` made from the ticket key without
 non-alphanumeric characters followed by the UTC timestamp in

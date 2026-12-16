@@ -14,7 +14,7 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 ROOT = Path(__file__).resolve().parent
 DOWNLOADER = ROOT / "tc-hks"
 FILENAME = re.compile(
-    r"(?<![A-Za-z0-9_])NOTE[-_](?P<type>[A-Za-z]{4})[-_]"
+    r"(?<![A-Za-z0-9_])NOTE[-_](?P<type>[A-Za-z]{3,4})[-_]"
     r"(?P<number>[0-9]+)[-_][0-9]+[-_](?P<revision>[0-9]+)(?![A-Za-z0-9])",
     re.IGNORECASE,
 )
