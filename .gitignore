@@ -1,0 +1,6 @@
+/private.jira.json
+/private.tc_cred.json
+/download/
+/downloads/
+__pycache__/
+*.pyc

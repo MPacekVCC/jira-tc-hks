@@ -1,0 +1,177 @@
+import argparse
+import base64
+import json
+import re
+import subprocess
+import sys
+from pathlib import Path
+from urllib.error import HTTPError, URLError
+from urllib.parse import quote, urlsplit
+from urllib.request import HTTPRedirectHandler, Request, build_opener
+
+
+ROOT = Path(__file__).resolve().parent
+DOWNLOADER = ROOT / "tc-hks"
+FILENAME = re.compile(
+    r"(?<![A-Za-z0-9_])NOTE[-_][A-Za-z]{4}[-_]"
+    r"([0-9]+)[-_][0-9]+[-_]([0-9]+)(?![A-Za-z0-9])",
+    re.IGNORECASE,
+)
+BLOCKS = {"paragraph", "heading", "codeBlock", "blockquote", "listItem", "tableCell", "tableHeader"}
+
+
+class WrapperError(Exception):
+    pass
+
+
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def description_text(value):
+    if isinstance(value, str):
+        return value
+    if not isinstance(value, dict):
+        raise WrapperError("Jira returned a missing or unsupported description.")
+
+    def render(node):
+        if not isinstance(node, dict):
+            raise WrapperError("Jira returned an invalid description node.")
+        node_type = node.get("type")
+        if node_type == "text":
+            text = node.get("text")
+            if not isinstance(text, str):
+                raise WrapperError("Jira returned an invalid description text node.")
+            return text
+        if node_type == "hardBreak":
+            return "\n"
+        content = node.get("content", [])
+        if not isinstance(content, list):
+            raise WrapperError("Jira returned invalid description content.")
+        result = "".join(render(child) for child in content)
+        return result + "\n" if node_type in BLOCKS else result
+
+    return render(value)
+
+
+def extract_documents(description):
+    documents = []
+    seen = set()
+    for match in FILENAME.finditer(description_text(description)):
+        number, revision = match.groups()
+        if len(number) > 8 or len(revision) > 3:
+            raise WrapperError("A NOTE filename has a document number longer than eight digits or a revision longer than three digits.")
+        pair = (number, revision.zfill(3))
+        if pair not in seen:
+            seen.add(pair)
+            documents.append({"doc_no": pair[0], "rev": pair[1]})
+    if not documents:
+        raise WrapperError("No matching NOTE filenames were found in the Jira description.")
+    return documents
+
+
+def fetch_description(key):
+    try:
+        credentials = json.loads((ROOT / "private.jira.json").read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+        raise WrapperError("Cannot read private.jira.json. Check the file and its JSON syntax.") from exc
+    if not isinstance(credentials, dict) or any(
+        not isinstance(credentials.get(field), str) or not credentials[field].strip()
+        for field in ("jira_url", "email", "api_key")
+    ):
+        raise WrapperError("Jira credentials require jira_url, email and api_key.")
+    url = urlsplit(credentials["jira_url"].strip())
+    if (url.scheme != "https" or not url.hostname or url.username or url.password
+            or url.path not in ("", "/") or url.query or url.fragment):
+        raise WrapperError("jira_url must be an HTTPS Jira Cloud site URL without a path or embedded credentials.")
+    secret = f'{credentials["email"].strip()}:{credentials["api_key"].strip()}'
+    authorization = base64.b64encode(secret.encode("utf-8")).decode("ascii")
+    request = Request(
+        credentials["jira_url"].strip().rstrip("/") + "/rest/api/3/issue/"
+        + quote(key, safe="") + "?fields=description",
+        headers={"Authorization": "Basic " + authorization, "Accept": "application/json"},
+    )
+    try:
+        with build_opener(NoRedirect()).open(request, timeout=60) as response:
+            issue = json.load(response)
+    except HTTPError as exc:
+        status = exc.code
+        exc.close()
+        raise WrapperError(f"Jira returned HTTP {status}; check the ticket key, credentials and access.") from exc
+    except (URLError, TimeoutError, OSError) as exc:
+        raise WrapperError("Cannot reach Jira securely; check your network and trusted certificates.") from exc
+    except (ValueError, UnicodeError) as exc:
+        raise WrapperError("Jira returned an invalid JSON response.") from exc
+    if not isinstance(issue, dict) or not isinstance(issue.get("fields"), dict):
+        raise WrapperError("Jira returned an invalid issue response.")
+    return issue["fields"].get("description")
+
+
+def git(*args, capture=False):
+    try:
+        result = subprocess.run(
+            ["git", "-C", str(DOWNLOADER), *args],
+            check=True, text=True, stdout=subprocess.PIPE if capture else None,
+        )
+    except FileNotFoundError as exc:
+        raise WrapperError("Git was not found. Install Git and add it to PATH.") from exc
+    except subprocess.CalledProcessError as exc:
+        raise WrapperError(f"Downloader Git command failed: {' '.join(args)}.") from exc
+    return result.stdout.strip() if capture else None
+
+
+def update_downloader():
+    if not (DOWNLOADER / ".git").exists():
+        raise WrapperError("The tc-hks submodule is not initialized. Run: git submodule update --init tc-hks")
+    if git("status", "--porcelain", "--untracked-files=no", capture=True):
+        raise WrapperError("The tc-hks submodule has tracked changes; resolve them before updating.")
+    branch = git("branch", "--show-current", capture=True)
+    if branch and branch != "main":
+        raise WrapperError("The tc-hks submodule must be on main or detached at its recorded commit.")
+    git("fetch", "origin", "main")
+    fetched = git("rev-parse", "FETCH_HEAD", capture=True)
+    if not branch:
+        git("checkout", "main")
+    git("merge", "--ff-only", "FETCH_HEAD")
+    if git("rev-parse", "HEAD", capture=True) != fetched:
+        raise WrapperError("The tc-hks main branch is ahead of the fetched remote main; resolve it before running.")
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Download Teamcenter documents named in a Jira ticket.")
+    parser.add_argument("key", help="Jira issue key, for example PROJECT-123")
+    parser.add_argument("--output", type=Path, default=ROOT / "download",
+                        help="Parent directory for the ticket folder (default: download beside the script)")
+    parser.add_argument("--tc-credentials", type=Path, default=ROOT / "private.tc_cred.json",
+                        help="Teamcenter credentials file (default: private.tc_cred.json beside the script)")
+    args = parser.parse_args()
+    key = args.key.upper()
+    if not re.fullmatch(r"[A-Z][A-Z0-9_]*-[0-9]+", key):
+        raise WrapperError("The Jira key must have the form PROJECT-123.")
+
+    documents = extract_documents(fetch_description(key))
+    update_downloader()
+    output = args.output.resolve() / key
+    try:
+        output.mkdir(parents=True, exist_ok=True)
+        document_file = output / "document.json"
+        document_file.write_text(json.dumps(documents, indent=2) + "\n", encoding="utf-8")
+    except OSError as exc:
+        raise WrapperError("Cannot create the ticket folder or write document.json.") from exc
+    command = ["node", str(DOWNLOADER / "tc_hks.cjs"), str(document_file),
+               str(args.tc_credentials.resolve()), "--output", str(output)]
+    print(f"Found {len(documents)} unique document(s); starting tc-hks.", flush=True)
+    try:
+        result = subprocess.run(command, check=False)
+    except FileNotFoundError as exc:
+        raise WrapperError("Node.js was not found. Install Node.js and add it to PATH.") from exc
+    return result.returncode
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except WrapperError as error:
+        print(f"Error: {error}", file=sys.stderr)
+        sys.exit(1)
