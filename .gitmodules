@@ -1,0 +1,4 @@
+[submodule "tc-hks"]
+	path = tc-hks
+	url = https://github.com/MPacekVCC/tc-hkr.git
+	branch = main
