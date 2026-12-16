@@ -8,10 +8,22 @@ Edge, Jira access, and Teamcenter access.
 
 1. Initialize the downloader: `git submodule update --init tc-hks`.
 2. Install Playwright in the `tc-hks` directory as described in its README.
-3. Place the Jira Cloud credentials in `private.jira.json` beside the wrapper.
+3. To use optional reference processing, place the
+   `MPacekVCC/reference-finder` checkout in `reference-finder` beside the
+   wrapper, with its Extractor checkout at `reference-finder\Extractor`.
+   reference-finder requires Node.js 22.18 or newer. Its current repository
+   does not include an Extractor gitlink, so initialize that checkout
+   separately, then install its pinned dependencies from that directory:
+
+   ```powershell
+   Push-Location .\reference-finder\Extractor
+   npm ci --omit=optional --ignore-scripts --no-audit --no-fund --cache ".\.npm-cache"
+   Pop-Location
+   ```
+4. Place the Jira Cloud credentials in `private.jira.json` beside the wrapper.
    The file uses the `jira_url`, `email`, and `api_key` fields from VIRA stats.
    It contains a plaintext token, is ignored by Git, and must be kept private.
-4. Place the separate Teamcenter credentials in `private.tc_cred.json` beside
+5. Place the separate Teamcenter credentials in `private.tc_cred.json` beside
    the wrapper, using the format described in the tc-hks README. The file
    contains a plaintext password, is ignored by Git, and must be kept private.
 
@@ -27,6 +39,19 @@ repository, ensure Git ignores it. The folder contains `document.json`,
 `metadata.json`, the downloaded files, and the tc-hks download summary. The
 wrapper replaces both JSON files on each run; tc-hks does not overwrite existing
 downloads.
+
+Add `--references` to run reference-finder after tc-hks completes:
+
+```powershell
+python .\jira_tc_hks.py PROJECT-123 --references
+```
+
+The wrapper finds every `Target` entry in `metadata.json` and matches it to a
+downloaded filename through the revision; any later filename suffix is ignored.
+Reference-finder outputs are written under the ticket folder in
+`references\<target-name>`. A missing or ambiguous file match is reported as an
+error. The option requires the local reference-finder and Extractor checkouts
+described above.
 
 To supply a different Teamcenter credentials file, add
 `--tc-credentials "C:\secure\credentials.json"`. Complete any additional login

@@ -13,6 +13,7 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 ROOT = Path(__file__).resolve().parent
 DOWNLOADER = ROOT / "tc-hks"
+REFERENCE_FINDER = ROOT / "reference-finder" / "reference-finder.mjs"
 FILENAME = re.compile(
     r"(?<![A-Za-z0-9_])NOTE[-_](?P<type>[A-Za-z]{3,4})[-_]"
     r"(?P<number>[0-9]+)[-_][0-9]+[-_](?P<revision>[0-9]+)(?![A-Za-z0-9])",
@@ -111,6 +112,75 @@ def create_metadata(key, matches):
     return {"review_id": re.sub(r"[^A-Za-z0-9]", "", key) + timestamp, "documents": documents}
 
 
+def normalized_document_name(value):
+    match = FILENAME.fullmatch(value)
+    if match is None:
+        return None
+    return re.sub(r"[-_]", "-", match.group(0)).casefold()
+
+
+def run_reference_finder(output):
+    metadata_file = output / "metadata.json"
+    try:
+        metadata = json.loads(metadata_file.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+        raise WrapperError("Cannot read metadata.json for reference-finder.") from exc
+    if not isinstance(metadata, dict) or not isinstance(metadata.get("documents"), list):
+        raise WrapperError("metadata.json has an invalid documents list.")
+
+    targets = []
+    seen = set()
+    for document in metadata["documents"]:
+        if not isinstance(document, dict) or document.get("purpose") != "Target":
+            continue
+        name = document.get("full_document_name")
+        normalized = normalized_document_name(name) if isinstance(name, str) else None
+        if normalized is None:
+            raise WrapperError("metadata.json contains a Target with an invalid full_document_name.")
+        if normalized not in seen:
+            seen.add(normalized)
+            targets.append((name, normalized))
+    if not targets:
+        raise WrapperError("metadata.json contains no documents with purpose = Target.")
+    if not REFERENCE_FINDER.is_file():
+        raise WrapperError(
+            "reference-finder is not available at reference-finder\\reference-finder.mjs. "
+            "Initialize the reference-finder repository and its Extractor checkout."
+        )
+
+    try:
+        downloaded_files = [path for path in output.iterdir() if path.is_file() and not path.is_symlink()]
+    except OSError as exc:
+        raise WrapperError("Cannot inspect the ticket folder for downloaded target files.") from exc
+
+    for name, normalized in targets:
+        matches = []
+        for path in downloaded_files:
+            filename_match = FILENAME.match(path.name)
+            if filename_match is not None and normalized_document_name(filename_match.group(0)) == normalized:
+                matches.append(path)
+        if not matches:
+            raise WrapperError(f"No downloaded file matches Target {name} through its revision.")
+        if len(matches) > 1:
+            raise WrapperError(f"Multiple downloaded files match Target {name} through its revision.")
+
+        reference_output = output / "references" / name
+        command = [
+            "node", str(REFERENCE_FINDER), str(matches[0]),
+            "--output", str(reference_output),
+        ]
+        print(f"Finding references in {matches[0].name}.", flush=True)
+        try:
+            result = subprocess.run(command, check=False)
+        except FileNotFoundError as exc:
+            raise WrapperError("Node.js was not found. Install Node.js and add it to PATH.") from exc
+        except OSError as exc:
+            raise WrapperError("Cannot start reference-finder.") from exc
+        if result.returncode != 0:
+            return result.returncode
+    return 0
+
+
 def fetch_description(key):
     try:
         credentials = json.loads((ROOT / "private.jira.json").read_text(encoding="utf-8"))
@@ -183,6 +253,8 @@ def main():
     parser.add_argument("key", help="Jira issue key, for example PROJECT-123")
     parser.add_argument("--output", type=Path, default=ROOT / "download",
                         help="Parent directory for the ticket folder (default: download beside the script)")
+    parser.add_argument("--references", action="store_true",
+                        help="Find references in each downloaded Target after tc-hks completes")
     parser.add_argument("--tc-credentials", type=Path, default=ROOT / "private.tc_cred.json",
                         help="Teamcenter credentials file (default: private.tc_cred.json beside the script)")
     args = parser.parse_args()
@@ -210,6 +282,10 @@ def main():
         result = subprocess.run(command, check=False)
     except FileNotFoundError as exc:
         raise WrapperError("Node.js was not found. Install Node.js and add it to PATH.") from exc
+    if args.references:
+        reference_result = run_reference_finder(output)
+        if reference_result != 0:
+            return reference_result
     return result.returncode
 
 

@@ -3,6 +3,7 @@ import tempfile
 import unittest
 from datetime import datetime, timezone
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import jira_tc_hks as wrapper
@@ -130,6 +131,81 @@ class ExtractionTests(unittest.TestCase):
                 self.assertTrue((output / "document.json").is_file())
                 self.assertEqual(run.call_args.args[0][-3:],
                                  [str(root / "private.tc_cred.json"), "--output", str(output)])
+
+    def test_references_run_after_download_for_each_target_in_ticket_folder(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            reference_finder = root / "reference-finder.mjs"
+            reference_finder.write_text("", encoding="utf-8")
+            arguments = ["jira_tc_hks.py", "TEST-123", "--output", directory, "--references"]
+            filenames = [
+                "NOTE_TESC_34409523_01_9_1797412740013.pdf",
+                "NOTE-ABCD-12345-01-2_extra.docm",
+            ]
+
+            def run(command, check=False):
+                if command[1] == str(wrapper.DOWNLOADER / "tc_hks.cjs"):
+                    output = Path(command[-1])
+                    for filename in filenames:
+                        (output / filename).write_bytes(b"document")
+                return SimpleNamespace(returncode=0)
+
+            with patch.object(wrapper.sys, "argv", arguments), \
+                    patch.object(wrapper, "fetch_description", return_value=(
+                        "NOTE-TESC-34409523-01-9\nNOTE-ABCD-12345-01-2"
+                    )), \
+                    patch.object(wrapper, "update_downloader"), \
+                    patch.object(wrapper, "REFERENCE_FINDER", reference_finder), \
+                    patch.object(wrapper.subprocess, "run", side_effect=run) as subprocess_run:
+                self.assertEqual(wrapper.main(), 0)
+
+            calls = [call.args[0] for call in subprocess_run.call_args_list]
+            self.assertEqual(len(calls), 3)
+            self.assertEqual(calls[0][1], str(wrapper.DOWNLOADER / "tc_hks.cjs"))
+            ticket_folder = root / "TEST-123"
+            self.assertEqual(calls[1][1], str(reference_finder))
+            self.assertEqual(calls[1][2], str(ticket_folder / filenames[0]))
+            self.assertEqual(calls[1][-2:], [
+                "--output", str(ticket_folder / "references" / "NOTE-TESC-34409523-01-9"),
+            ])
+            self.assertEqual(calls[2][1], str(reference_finder))
+            self.assertEqual(calls[2][2], str(ticket_folder / filenames[1]))
+            self.assertEqual(calls[2][-2:], [
+                "--output", str(ticket_folder / "references" / "NOTE-ABCD-12345-01-2"),
+            ])
+
+    def test_references_fail_when_target_download_is_missing(self):
+        with tempfile.TemporaryDirectory() as directory:
+            reference_finder = Path(directory) / "reference-finder.mjs"
+            reference_finder.write_text("", encoding="utf-8")
+            arguments = ["jira_tc_hks.py", "TEST-123", "--output", directory, "--references"]
+            with patch.object(wrapper.sys, "argv", arguments), \
+                    patch.object(wrapper, "fetch_description", return_value="NOTE-QDFM-34496124-01-2"), \
+                    patch.object(wrapper, "update_downloader"), \
+                    patch.object(wrapper, "REFERENCE_FINDER", reference_finder), \
+                    patch.object(wrapper.subprocess, "run", return_value=SimpleNamespace(returncode=0)):
+                with self.assertRaisesRegex(wrapper.WrapperError, "No downloaded file matches Target"):
+                    wrapper.main()
+
+    def test_references_return_finder_failure_code(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            reference_finder = root / "reference-finder.mjs"
+            reference_finder.write_text("", encoding="utf-8")
+            arguments = ["jira_tc_hks.py", "TEST-123", "--output", directory, "--references"]
+
+            def run(command, check=False):
+                if command[1] == str(wrapper.DOWNLOADER / "tc_hks.cjs"):
+                    (Path(command[-1]) / "NOTE_QDFM_34496124_01_2.pdf").write_bytes(b"document")
+                    return SimpleNamespace(returncode=0)
+                return SimpleNamespace(returncode=4)
+
+            with patch.object(wrapper.sys, "argv", arguments), \
+                    patch.object(wrapper, "fetch_description", return_value="NOTE-QDFM-34496124-01-2"), \
+                    patch.object(wrapper, "update_downloader"), \
+                    patch.object(wrapper, "REFERENCE_FINDER", reference_finder), \
+                    patch.object(wrapper.subprocess, "run", side_effect=run):
+                self.assertEqual(wrapper.main(), 4)
 
     def test_downloader_rejects_local_main_ahead_of_remote(self):
         def fake_git(*args, capture=False):
