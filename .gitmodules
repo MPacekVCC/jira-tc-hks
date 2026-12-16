@@ -2,3 +2,7 @@
 	path = tc-hks
 	url = https://github.com/MPacekVCC/tc-hkr.git
 	branch = main
+[submodule "reference-finder"]
+	path = reference-finder
+	url = https://github.com/MPacekVCC/reference-finder.git
+	branch = main
