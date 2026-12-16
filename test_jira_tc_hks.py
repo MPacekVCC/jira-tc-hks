@@ -1,6 +1,7 @@
 import json
 import tempfile
 import unittest
+from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import patch
 
@@ -36,6 +37,40 @@ class ExtractionTests(unittest.TestCase):
             with self.subTest(description=description), self.assertRaises(wrapper.WrapperError):
                 wrapper.extract_documents(description)
 
+    def test_metadata_classifies_documents_by_type_and_line(self):
+        description = (
+            "NOTE-TESC-34409523-01-9_extra.pdf\n"
+            "VR NOTE-WPRR-34214674-01-7\n"
+            "CR NOTE_WPRR_34214675_01_8\n"
+            "VR CR NOTE-WPRR-34214676-01-9\n"
+            "NOTE-WPRR-34214677-01-1\n"
+            "NOTE-TESC-34409523-01-9\n"
+        )
+        metadata = wrapper.create_metadata("TEST-123", wrapper.document_matches(description))
+        self.assertEqual(metadata["documents"], [
+            {"doc_no": "34409523", "rev": "009", "purpose": "Target",
+             "full_document_name": "NOTE-TESC-34409523-01-9"},
+            {"doc_no": "34214674", "rev": "007", "purpose": "VR",
+             "full_document_name": "NOTE-WPRR-34214674-01-7"},
+            {"doc_no": "34214675", "rev": "008", "purpose": "CR",
+             "full_document_name": "NOTE_WPRR_34214675_01_8"},
+            {"doc_no": "34214676", "rev": "009", "purpose": "VR",
+             "full_document_name": "NOTE-WPRR-34214676-01-9"},
+            {"doc_no": "34214676", "rev": "009", "purpose": "CR",
+             "full_document_name": "NOTE-WPRR-34214676-01-9"},
+        ])
+
+    def test_metadata_allows_missing_categories_and_formats_review_id(self):
+        matches = wrapper.document_matches("NOTE-WPRR-34214677-01-1")
+        with patch.object(wrapper, "datetime") as clock:
+            clock.now.return_value = datetime(2026, 12, 16, 10, 15, 30, 123987, tzinfo=timezone.utc)
+            first = wrapper.create_metadata("TEST_A-123", matches)
+            second = wrapper.create_metadata("TEST_A-123", matches)
+        clock.now.assert_called_with(timezone.utc)
+        self.assertEqual(first["documents"], [])
+        self.assertEqual(first["review_id"], "TESTA12320261216101530123")
+        self.assertEqual(first["review_id"], second["review_id"])
+
     def test_one_document_runs_with_ticket_folder(self):
         with tempfile.TemporaryDirectory() as directory:
             arguments = ["jira_tc_hks.py", "TEST-123", "--output", directory]
@@ -48,7 +83,32 @@ class ExtractionTests(unittest.TestCase):
                 document_file = Path(directory) / "TEST-123" / "document.json"
                 self.assertEqual(json.loads(document_file.read_text(encoding="utf-8")),
                                  [{"doc_no": "34496124", "rev": "002"}])
+                metadata = json.loads((document_file.parent / "metadata.json").read_text(encoding="utf-8"))
+                self.assertEqual(metadata["documents"], [
+                    {"doc_no": "34496124", "rev": "002", "purpose": "Target",
+                     "full_document_name": "NOTE-QDFM-34496124-01-2"},
+                ])
+                self.assertRegex(metadata["review_id"], r"^TEST123[0-9]{17}$")
                 self.assertEqual(run.call_args.args[0][-2:], ["--output", str(document_file.parent)])
+
+    def test_rerun_replaces_metadata(self):
+        with tempfile.TemporaryDirectory() as directory:
+            arguments = ["jira_tc_hks.py", "TEST-123", "--output", directory]
+            with patch.object(wrapper.sys, "argv", arguments), \
+                    patch.object(wrapper, "fetch_description", side_effect=[
+                        "NOTE-QDFM-34496124-01-2", "VR NOTE-WPRR-34214674-01-7",
+                    ]), \
+                    patch.object(wrapper, "update_downloader"), \
+                    patch.object(wrapper.subprocess, "run") as run:
+                run.return_value.returncode = 0
+                metadata_file = Path(directory) / "TEST-123" / "metadata.json"
+                self.assertEqual(wrapper.main(), 0)
+                first = json.loads(metadata_file.read_text(encoding="utf-8"))
+                self.assertEqual(wrapper.main(), 0)
+                second = json.loads(metadata_file.read_text(encoding="utf-8"))
+                self.assertEqual([document["purpose"] for document in first["documents"]], ["Target"])
+                self.assertRegex(second["review_id"], r"^TEST123[0-9]{17}$")
+                self.assertEqual([document["purpose"] for document in second["documents"]], ["VR"])
 
     def test_default_paths_are_beside_wrapper(self):
         with tempfile.TemporaryDirectory() as directory:

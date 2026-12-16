@@ -23,9 +23,10 @@ python .\jira_tc_hks.py PROJECT-123 --output "C:\My Downloads"
 
 `--output` is optional and defaults to `download` beside the wrapper. The
 ticket key becomes the output folder name. If the output folder is inside this
-repository, ensure Git ignores it. The folder contains `document.json`, the
-downloaded files, and the tc-hks download summary. The wrapper replaces
-`document.json` on each run; tc-hks does not overwrite existing downloads.
+repository, ensure Git ignores it. The folder contains `document.json`,
+`metadata.json`, the downloaded files, and the tc-hks download summary. The
+wrapper replaces both JSON files on each run; tc-hks does not overwrite existing
+downloads.
 
 To supply a different Teamcenter credentials file, add
 `--tc-credentials "C:\secure\credentials.json"`. Complete any additional login
@@ -45,5 +46,18 @@ digits. The document number can have at most eight digits, and the revision at
 most three; shorter revisions are padded with leading zeros. Optional suffixes
 are ignored. Duplicate document and revision pairs are downloaded once. At
 least one matching filename is required.
+
+`metadata.json` contains a `review_id` made from the ticket key without
+non-alphanumeric characters followed by the UTC timestamp in
+`YYYYMMDDHHMMSSmmm` format, and a `documents` array. Review IDs can collide
+when runs occur in the same millisecond or sanitized ticket keys coincide.
+Each entry contains `doc_no`,
+`rev`, `purpose` and `full_document_name`. The full name retains the original
+case and separators through the revision, without optional suffixes.
+Non-WPRR documents have purpose `Target`; WPRR documents have purpose `VR`
+and/or `CR` when the corresponding text appears on the same line, ignoring
+case. Unlabeled WPRR documents are downloaded but omitted from metadata.
+Missing categories are allowed. Repeated occurrences of the same name and
+purpose produce one metadata entry.
 
 Run the focused tests with `python -m unittest test_jira_tc_hks`.

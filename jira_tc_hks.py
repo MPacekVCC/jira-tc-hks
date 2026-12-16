@@ -4,6 +4,7 @@ import json
 import re
 import subprocess
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlsplit
@@ -13,8 +14,8 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 ROOT = Path(__file__).resolve().parent
 DOWNLOADER = ROOT / "tc-hks"
 FILENAME = re.compile(
-    r"(?<![A-Za-z0-9_])NOTE[-_][A-Za-z]{4}[-_]"
-    r"([0-9]+)[-_][0-9]+[-_]([0-9]+)(?![A-Za-z0-9])",
+    r"(?<![A-Za-z0-9_])NOTE[-_](?P<type>[A-Za-z]{4})[-_]"
+    r"(?P<number>[0-9]+)[-_][0-9]+[-_](?P<revision>[0-9]+)(?![A-Za-z0-9])",
     re.IGNORECASE,
 )
 BLOCKS = {"paragraph", "heading", "codeBlock", "blockquote", "listItem", "tableCell", "tableHeader"}
@@ -55,20 +56,59 @@ def description_text(value):
     return render(value)
 
 
-def extract_documents(description):
-    documents = []
-    seen = set()
+def document_matches(description):
+    matches = []
     for match in FILENAME.finditer(description_text(description)):
-        number, revision = match.groups()
+        number, revision = match.group("number", "revision")
         if len(number) > 8 or len(revision) > 3:
             raise WrapperError("A NOTE filename has a document number longer than eight digits or a revision longer than three digits.")
-        pair = (number, revision.zfill(3))
+        matches.append((match, number, revision.zfill(3)))
+    if not matches:
+        raise WrapperError("No matching NOTE filenames were found in the Jira description.")
+    return matches
+
+
+def documents_from_matches(matches):
+    documents = []
+    seen = set()
+    for _, number, revision in matches:
+        pair = (number, revision)
         if pair not in seen:
             seen.add(pair)
             documents.append({"doc_no": pair[0], "rev": pair[1]})
-    if not documents:
-        raise WrapperError("No matching NOTE filenames were found in the Jira description.")
     return documents
+
+
+def extract_documents(description):
+    return documents_from_matches(document_matches(description))
+
+
+def create_metadata(key, matches):
+    documents = []
+    seen = set()
+    for match, number, revision in matches:
+        if match.group("type").upper() == "WPRR":
+            text = match.string
+            start = text.rfind("\n", 0, match.start()) + 1
+            end = text.find("\n", match.end())
+            line = text[start:end if end != -1 else len(text)].upper()
+            purposes = [purpose for purpose in ("VR", "CR") if purpose in line]
+        else:
+            purposes = ["Target"]
+        for purpose in purposes:
+            name = match.group(0)
+            identity = (name, purpose)
+            if identity not in seen:
+                seen.add(identity)
+                documents.append({
+                    "doc_no": number,
+                    "rev": revision,
+                    "purpose": purpose,
+                    "full_document_name": name,
+                })
+    now = datetime.now(timezone.utc)
+    timestamp = now.strftime("%Y%m%d%H%M%S") + f"{now.microsecond // 1000:03d}"
+    return {"review_id": re.sub(r"[^A-Za-z0-9]", "", key) + timestamp, "documents": documents}
 
 
 def fetch_description(key):
@@ -150,15 +190,19 @@ def main():
     if not re.fullmatch(r"[A-Z][A-Z0-9_]*-[0-9]+", key):
         raise WrapperError("The Jira key must have the form PROJECT-123.")
 
-    documents = extract_documents(fetch_description(key))
+    description = fetch_description(key)
+    matches = document_matches(description)
+    documents = documents_from_matches(matches)
+    metadata = create_metadata(key, matches)
     update_downloader()
     output = args.output.resolve() / key
     try:
         output.mkdir(parents=True, exist_ok=True)
         document_file = output / "document.json"
         document_file.write_text(json.dumps(documents, indent=2) + "\n", encoding="utf-8")
+        (output / "metadata.json").write_text(json.dumps(metadata, indent=2) + "\n", encoding="utf-8")
     except OSError as exc:
-        raise WrapperError("Cannot create the ticket folder or write document.json.") from exc
+        raise WrapperError("Cannot create the ticket folder or write document.json and metadata.json.") from exc
     command = ["node", str(DOWNLOADER / "tc_hks.cjs"), str(document_file),
                str(args.tc_credentials.resolve()), "--output", str(output)]
     print(f"Found {len(documents)} unique document(s); starting tc-hks.", flush=True)
