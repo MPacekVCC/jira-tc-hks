@@ -137,17 +137,41 @@ class ExtractionTests(unittest.TestCase):
             root = Path(directory)
             reference_finder = root / "reference-finder.mjs"
             reference_finder.write_text("", encoding="utf-8")
-            arguments = ["jira_tc_hks.py", "TEST-123", "--output", directory, "--references"]
+            credentials = root / "custom-credentials.json"
+            arguments = ["jira_tc_hks.py", "TEST-123", "--output", directory, "--references",
+                         "--tc-credentials", str(credentials)]
             filenames = [
                 "NOTE_TESC_34409523_01_9_1797412740013.pdf",
                 "NOTE-ABCD-12345-01-2_extra.docm",
             ]
+            found = [
+                [{"doc_no": "111", "rev": "001", "index": "1", "description": "First"},
+                 {"doc_no": "222", "rev": "002", "index": "2", "description": "Second"}],
+                [{"doc_no": "222", "rev": "002", "index": "3", "description": "Duplicate"},
+                 {"doc_no": "333", "rev": "003", "index": None, "description": "Third"}],
+            ]
+            reference_inputs = []
+            temporary_inputs = []
 
             def run(command, check=False):
                 if command[1] == str(wrapper.DOWNLOADER / "tc_hks.cjs"):
                     output = Path(command[-1])
-                    for filename in filenames:
-                        (output / filename).write_bytes(b"document")
+                    if output.name == "references":
+                        temporary_input = Path(command[2])
+                        temporary_inputs.append(temporary_input)
+                        reference_inputs.append(json.loads(temporary_input.read_text(encoding="utf-8")))
+                        return SimpleNamespace(returncode=0 if len(reference_inputs) == 1 else 4)
+                    else:
+                        for filename in filenames:
+                            (output / filename).write_bytes(b"document")
+                else:
+                    index = filenames.index(Path(command[2]).name)
+                    output = Path(command[-1])
+                    (output / "references.json").write_text(json.dumps(found[index]), encoding="utf-8")
+                    (output / f"target-{index}.json").write_text("extracted", encoding="utf-8")
+                    images = output / "images"
+                    images.mkdir()
+                    (images / "shared.png").write_text(str(index), encoding="utf-8")
                 return SimpleNamespace(returncode=0)
 
             with patch.object(wrapper.sys, "argv", arguments), \
@@ -158,21 +182,77 @@ class ExtractionTests(unittest.TestCase):
                     patch.object(wrapper, "REFERENCE_FINDER", reference_finder), \
                     patch.object(wrapper.subprocess, "run", side_effect=run) as subprocess_run:
                 self.assertEqual(wrapper.main(), 0)
+                ticket_folder = root / "TEST-123"
+                references_file = ticket_folder / "references.json"
+                self.assertEqual(json.loads(references_file.read_text(encoding="utf-8")), found[0] + found[1])
+                self.assertEqual((ticket_folder / "images" / "shared.png").read_text(encoding="utf-8"), "1")
+                self.assertTrue((ticket_folder / "target-0.json").is_file())
+                self.assertTrue((ticket_folder / "target-1.json").is_file())
+                references_file.write_text('[{"old": true}]', encoding="utf-8")
+                self.assertEqual(wrapper.main(), 4)
+                self.assertEqual(json.loads(references_file.read_text(encoding="utf-8")), found[0] + found[1])
 
             calls = [call.args[0] for call in subprocess_run.call_args_list]
-            self.assertEqual(len(calls), 3)
+            self.assertEqual(len(calls), 8)
             self.assertEqual(calls[0][1], str(wrapper.DOWNLOADER / "tc_hks.cjs"))
-            ticket_folder = root / "TEST-123"
             self.assertEqual(calls[1][1], str(reference_finder))
             self.assertEqual(calls[1][2], str(ticket_folder / filenames[0]))
-            self.assertEqual(calls[1][-2:], [
-                "--output", str(ticket_folder / "references" / "NOTE-TESC-34409523-01-9"),
-            ])
+            self.assertEqual(Path(calls[1][-1]).parent, ticket_folder)
             self.assertEqual(calls[2][1], str(reference_finder))
             self.assertEqual(calls[2][2], str(ticket_folder / filenames[1]))
-            self.assertEqual(calls[2][-2:], [
-                "--output", str(ticket_folder / "references" / "NOTE-ABCD-12345-01-2"),
-            ])
+            self.assertEqual(Path(calls[2][-1]).parent, ticket_folder)
+            self.assertEqual(calls[3][1], str(wrapper.DOWNLOADER / "tc_hks.cjs"))
+            self.assertEqual(calls[3][3:], [str(credentials), "--output", str(ticket_folder / "references")])
+            expected = [{"doc_no": "111", "rev": "001"}, {"doc_no": "222", "rev": "002"},
+                        {"doc_no": "333", "rev": "003"}]
+            self.assertEqual(reference_inputs, [expected, expected])
+            self.assertTrue(all(not path.exists() for path in temporary_inputs))
+            self.assertFalse(any(path.name.startswith(".reference-finder-") for path in ticket_folder.iterdir()))
+
+    def test_reference_download_failure_is_reported_and_input_is_removed(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory)
+            (output / "references.json").write_text(json.dumps([
+                {"doc_no": "123", "rev": "001", "index": 1, "description": "Example"},
+            ]), encoding="utf-8")
+            temporary_inputs = []
+
+            def run(command, check=False):
+                temporary_inputs.append(Path(command[2]))
+                self.assertTrue(temporary_inputs[-1].is_file())
+                return SimpleNamespace(returncode=4)
+
+            with patch.object(wrapper.subprocess, "run", side_effect=run):
+                self.assertEqual(wrapper.download_references(output, output / "credentials.json"), 4)
+            self.assertFalse(temporary_inputs[0].exists())
+
+    def test_invalid_reference_download_input_is_reported(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory)
+            for value in ([], [{"doc_no": "123"}], [{"doc_no": "123456789", "rev": "001"}]):
+                with self.subTest(value=value):
+                    (output / "references.json").write_text(json.dumps(value), encoding="utf-8")
+                    with self.assertRaises(wrapper.WrapperError):
+                        wrapper.download_references(output, output / "credentials.json")
+
+    def test_invalid_reference_output_is_reported(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory)
+            reference_finder = output / "reference-finder.mjs"
+            reference_finder.write_text("", encoding="utf-8")
+            (output / "metadata.json").write_text(json.dumps({"documents": [{
+                "purpose": "Target", "full_document_name": "NOTE-QDFM-34496124-01-2",
+            }]}), encoding="utf-8")
+            (output / "NOTE_QDFM_34496124_01_2.pdf").write_bytes(b"document")
+
+            def run(command, check=False):
+                (Path(command[-1]) / "references.json").write_text("{}", encoding="utf-8")
+                return SimpleNamespace(returncode=0)
+
+            with patch.object(wrapper, "REFERENCE_FINDER", reference_finder), \
+                    patch.object(wrapper.subprocess, "run", side_effect=run):
+                with self.assertRaisesRegex(wrapper.WrapperError, "not a JSON array"):
+                    wrapper.run_reference_finder(output)
 
     def test_references_fail_when_target_download_is_missing(self):
         with tempfile.TemporaryDirectory() as directory:

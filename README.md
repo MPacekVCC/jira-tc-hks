@@ -40,7 +40,7 @@ repository, ensure Git ignores it. The folder contains `document.json`,
 wrapper replaces both JSON files on each run; tc-hks does not overwrite existing
 downloads.
 
-Add `--references` to run reference-finder after tc-hks completes:
+Add `--references` to find and download references after tc-hks completes:
 
 ```powershell
 python .\jira_tc_hks.py PROJECT-123 --references
@@ -48,10 +48,18 @@ python .\jira_tc_hks.py PROJECT-123 --references
 
 The wrapper finds every `Target` entry in `metadata.json` and matches it to a
 downloaded filename through the revision; any later filename suffix is ignored.
-Reference-finder outputs are written under the ticket folder in
-`references\<target-name>`. A missing or ambiguous file match is reported as an
-error. The option requires the local reference-finder and Extractor checkouts
-described above.
+Reference-finder outputs are written directly in the ticket folder. For multiple
+targets, `references.json` contains their references in target order, including
+duplicates. Each successful run replaces the previous `references.json` and
+overwrites colliding generated files. A missing or ambiguous file match is
+reported as an error. The option requires the local reference-finder and
+Extractor checkouts described above.
+
+After extraction, tc-hks downloads each unique reference document and revision
+to the ticket folder's `references` subfolder, using the same credentials.
+The wrapper removes the temporary download list afterward; `references.json`
+remains unchanged. The reference download has its own summary, does not
+overwrite existing downloads, and reports failures with a nonzero exit code.
 
 To supply a different Teamcenter credentials file, add
 `--tc-credentials "C:\secure\credentials.json"`. Complete any additional login

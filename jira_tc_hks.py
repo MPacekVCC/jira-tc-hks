@@ -2,8 +2,10 @@ import argparse
 import base64
 import json
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.error import HTTPError, URLError
@@ -153,6 +155,7 @@ def run_reference_finder(output):
     except OSError as exc:
         raise WrapperError("Cannot inspect the ticket folder for downloaded target files.") from exc
 
+    references = []
     for name, normalized in targets:
         matches = []
         for path in downloaded_files:
@@ -164,21 +167,84 @@ def run_reference_finder(output):
         if len(matches) > 1:
             raise WrapperError(f"Multiple downloaded files match Target {name} through its revision.")
 
-        reference_output = output / "references" / name
-        command = [
-            "node", str(REFERENCE_FINDER), str(matches[0]),
-            "--output", str(reference_output),
-        ]
         print(f"Finding references in {matches[0].name}.", flush=True)
         try:
-            result = subprocess.run(command, check=False)
-        except FileNotFoundError as exc:
-            raise WrapperError("Node.js was not found. Install Node.js and add it to PATH.") from exc
+            with tempfile.TemporaryDirectory(prefix=".reference-finder-", dir=output) as directory:
+                reference_output = Path(directory)
+                command = [
+                    "node", str(REFERENCE_FINDER), str(matches[0]),
+                    "--output", str(reference_output),
+                ]
+                try:
+                    result = subprocess.run(command, check=False)
+                except FileNotFoundError as exc:
+                    raise WrapperError("Node.js was not found. Install Node.js and add it to PATH.") from exc
+                if result.returncode != 0:
+                    return result.returncode
+                try:
+                    found = json.loads((reference_output / "references.json").read_text(encoding="utf-8"))
+                except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+                    raise WrapperError(f"Cannot read reference-finder output for Target {name}.") from exc
+                if not isinstance(found, list):
+                    raise WrapperError(f"reference-finder output for Target {name} is not a JSON array.")
+                references.extend(found)
+                for path in reference_output.iterdir():
+                    if path.name == "references.json":
+                        continue
+                    if path.is_dir():
+                        shutil.copytree(path, output / path.name, dirs_exist_ok=True)
+                    else:
+                        shutil.copy2(path, output / path.name)
         except OSError as exc:
-            raise WrapperError("Cannot start reference-finder.") from exc
-        if result.returncode != 0:
-            return result.returncode
+            raise WrapperError("Cannot process or publish reference-finder output.") from exc
+    try:
+        (output / "references.json").write_text(json.dumps(references, indent=2) + "\n", encoding="utf-8")
+    except OSError as exc:
+        raise WrapperError("Cannot write combined references.json to the ticket folder.") from exc
     return 0
+
+
+def run_downloader(document_file, credentials, output):
+    command = ["node", str(DOWNLOADER / "tc_hks.cjs"), str(document_file),
+               str(credentials.resolve()), "--output", str(output)]
+    try:
+        return subprocess.run(command, check=False).returncode
+    except FileNotFoundError as exc:
+        raise WrapperError("Node.js was not found. Install Node.js and add it to PATH.") from exc
+    except OSError as exc:
+        raise WrapperError("Cannot start the tc-hks downloader.") from exc
+
+
+def download_references(output, credentials):
+    try:
+        references = json.loads((output / "references.json").read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+        raise WrapperError("Cannot read references.json for reference downloads.") from exc
+    if not isinstance(references, list) or not references:
+        raise WrapperError("references.json must contain a non-empty array of references.")
+
+    documents = []
+    seen = set()
+    for index, reference in enumerate(references, 1):
+        if not isinstance(reference, dict) or any(
+            not isinstance(reference.get(field), str)
+            or not reference[field] or reference[field].strip() != reference[field]
+            for field in ("doc_no", "rev")
+        ) or len(reference["doc_no"]) > 8:
+            raise WrapperError(f"Reference {index} has an invalid doc_no or rev.")
+        pair = reference["doc_no"], reference["rev"]
+        if pair not in seen:
+            seen.add(pair)
+            documents.append({"doc_no": pair[0], "rev": pair[1]})
+
+    try:
+        with tempfile.TemporaryDirectory(prefix=".reference-download-", dir=output) as directory:
+            document_file = Path(directory) / "documents.json"
+            document_file.write_text(json.dumps(documents, indent=2) + "\n", encoding="utf-8")
+            print(f"Found {len(documents)} unique reference(s); starting tc-hks.", flush=True)
+            return run_downloader(document_file, credentials, output / "references")
+    except OSError as exc:
+        raise WrapperError("Cannot create or clean up the temporary reference download input.") from exc
 
 
 def fetch_description(key):
@@ -275,18 +341,16 @@ def main():
         (output / "metadata.json").write_text(json.dumps(metadata, indent=2) + "\n", encoding="utf-8")
     except OSError as exc:
         raise WrapperError("Cannot create the ticket folder or write document.json and metadata.json.") from exc
-    command = ["node", str(DOWNLOADER / "tc_hks.cjs"), str(document_file),
-               str(args.tc_credentials.resolve()), "--output", str(output)]
     print(f"Found {len(documents)} unique document(s); starting tc-hks.", flush=True)
-    try:
-        result = subprocess.run(command, check=False)
-    except FileNotFoundError as exc:
-        raise WrapperError("Node.js was not found. Install Node.js and add it to PATH.") from exc
+    result = run_downloader(document_file, args.tc_credentials, output)
     if args.references:
         reference_result = run_reference_finder(output)
         if reference_result != 0:
             return reference_result
-    return result.returncode
+        reference_result = download_references(output, args.tc_credentials)
+        if reference_result != 0:
+            return reference_result
+    return result
 
 
 if __name__ == "__main__":
