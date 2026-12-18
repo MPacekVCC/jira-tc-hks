@@ -18,7 +18,7 @@ DOWNLOADER = ROOT / "tc-hks"
 REFERENCE_FINDER = ROOT / "reference-finder" / "reference-finder.mjs"
 FILENAME = re.compile(
     r"(?<![A-Za-z0-9_])NOTE[-_](?P<type>[A-Za-z]{3,4})[-_]"
-    r"(?P<number>[0-9]+)[-_][0-9]+[-_](?P<revision>[0-9]+)(?![A-Za-z0-9])",
+    r"(?P<number>[0-9]+)[-_](?P<sheet>[0-9]+)[-_](?P<revision>[0-9]+)(?![A-Za-z0-9])",
     re.IGNORECASE,
 )
 BLOCKS = {"paragraph", "heading", "codeBlock", "blockquote", "listItem", "tableCell", "tableHeader"}
@@ -74,11 +74,11 @@ def document_matches(description):
 def documents_from_matches(matches):
     documents = []
     seen = set()
-    for _, number, revision in matches:
-        pair = (number, revision)
-        if pair not in seen:
-            seen.add(pair)
-            documents.append({"doc_no": pair[0], "rev": pair[1]})
+    for match, number, revision in matches:
+        identity = (number, revision, match.group("sheet"))
+        if identity not in seen:
+            seen.add(identity)
+            documents.append({"doc_no": number, "rev": revision, "sheet": identity[2]})
     return documents
 
 
@@ -229,13 +229,13 @@ def download_references(output, credentials):
         if not isinstance(reference, dict) or any(
             not isinstance(reference.get(field), str)
             or not reference[field] or reference[field].strip() != reference[field]
-            for field in ("doc_no", "rev")
+            for field in ("doc_no", "rev", "sheet")
         ) or len(reference["doc_no"]) > 8:
-            raise WrapperError(f"Reference {index} has an invalid doc_no or rev.")
-        pair = reference["doc_no"], reference["rev"]
-        if pair not in seen:
-            seen.add(pair)
-            documents.append({"doc_no": pair[0], "rev": pair[1]})
+            raise WrapperError(f"Reference {index} has an invalid doc_no, rev or sheet.")
+        identity = reference["doc_no"], reference["rev"], reference["sheet"]
+        if identity not in seen:
+            seen.add(identity)
+            documents.append({"doc_no": identity[0], "rev": identity[1], "sheet": identity[2]})
 
     try:
         with tempfile.TemporaryDirectory(prefix=".reference-download-", dir=output) as directory:
@@ -319,7 +319,7 @@ def main():
     parser.add_argument("key", help="Jira issue key, for example PROJECT-123")
     parser.add_argument("--output", type=Path, default=ROOT / "download",
                         help="Parent directory for the ticket folder (default: download beside the script)")
-    parser.add_argument("--references", action="store_true",
+    parser.add_argument("-r", "--references", action="store_true",
                         help="Find references in each downloaded Target after tc-hks completes")
     parser.add_argument("--tc-credentials", type=Path, default=ROOT / "private.tc_cred.json",
                         help="Teamcenter credentials file (default: private.tc_cred.json beside the script)")

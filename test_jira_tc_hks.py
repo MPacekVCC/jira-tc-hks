@@ -28,9 +28,17 @@ class ExtractionTests(unittest.TestCase):
             ],
         }
         self.assertEqual(wrapper.extract_documents(description), [
-            {"doc_no": "34552040", "rev": "002"},
-            {"doc_no": "34214674", "rev": "007"},
-            {"doc_no": "34409523", "rev": "009"},
+            {"doc_no": "34552040", "rev": "002", "sheet": "01"},
+            {"doc_no": "34214674", "rev": "007", "sheet": "01"},
+            {"doc_no": "34409523", "rev": "009", "sheet": "01"},
+        ])
+
+    def test_extract_documents_keeps_distinct_sheets_and_leading_zeros(self):
+        self.assertEqual(wrapper.extract_documents(
+            "NOTE-ABC-123-01-2 NOTE-ABC-123-002-2 NOTE_ABC_123_01_002"
+        ), [
+            {"doc_no": "123", "rev": "002", "sheet": "01"},
+            {"doc_no": "123", "rev": "002", "sheet": "002"},
         ])
 
     def test_invalid_or_missing_documents_fail(self):
@@ -41,7 +49,7 @@ class ExtractionTests(unittest.TestCase):
     def test_three_letter_document_type_is_accepted(self):
         self.assertEqual(
             wrapper.extract_documents("NOTE-ABC-123456-01-2"),
-            [{"doc_no": "123456", "rev": "002"}],
+            [{"doc_no": "123456", "rev": "002", "sheet": "01"}],
         )
 
     def test_metadata_classifies_documents_by_type_and_line(self):
@@ -82,18 +90,18 @@ class ExtractionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             arguments = ["jira_tc_hks.py", "TEST-123", "--output", directory]
             with patch.object(wrapper.sys, "argv", arguments), \
-                    patch.object(wrapper, "fetch_description", return_value="NOTE-QDFM-34496124-01-2"), \
+                    patch.object(wrapper, "fetch_description", return_value="NOTE-QDFM-34496124-002-2"), \
                     patch.object(wrapper, "update_downloader"), \
                     patch.object(wrapper.subprocess, "run") as run:
                 run.return_value.returncode = 0
                 self.assertEqual(wrapper.main(), 0)
                 document_file = Path(directory) / "TEST-123" / "document.json"
                 self.assertEqual(json.loads(document_file.read_text(encoding="utf-8")),
-                                 [{"doc_no": "34496124", "rev": "002"}])
+                                 [{"doc_no": "34496124", "rev": "002", "sheet": "002"}])
                 metadata = json.loads((document_file.parent / "metadata.json").read_text(encoding="utf-8"))
                 self.assertEqual(metadata["documents"], [
                     {"doc_no": "34496124", "rev": "002", "purpose": "Target",
-                     "full_document_name": "NOTE-QDFM-34496124-01-2"},
+                     "full_document_name": "NOTE-QDFM-34496124-002-2"},
                 ])
                 self.assertRegex(metadata["review_id"], r"^TEST123[0-9]{17}$")
                 self.assertEqual(run.call_args.args[0][-2:], ["--output", str(document_file.parent)])
@@ -138,17 +146,18 @@ class ExtractionTests(unittest.TestCase):
             reference_finder = root / "reference-finder.mjs"
             reference_finder.write_text("", encoding="utf-8")
             credentials = root / "custom-credentials.json"
-            arguments = ["jira_tc_hks.py", "TEST-123", "--output", directory, "--references",
+            arguments = ["jira_tc_hks.py", "TEST-123", "--output", directory, "-r",
                          "--tc-credentials", str(credentials)]
             filenames = [
                 "NOTE_TESC_34409523_01_9_1797412740013.pdf",
                 "NOTE-ABCD-12345-01-2_extra.docm",
             ]
             found = [
-                [{"doc_no": "111", "rev": "001", "index": "1", "description": "First"},
-                 {"doc_no": "222", "rev": "002", "index": "2", "description": "Second"}],
-                [{"doc_no": "222", "rev": "002", "index": "3", "description": "Duplicate"},
-                 {"doc_no": "333", "rev": "003", "index": None, "description": "Third"}],
+                [{"doc_no": "111", "rev": "001", "sheet": "01", "index": "1", "description": "First"},
+                 {"doc_no": "222", "rev": "002", "sheet": "002", "index": "2", "description": "Second"}],
+                [{"doc_no": "222", "rev": "002", "sheet": "002", "index": "3", "description": "Duplicate"},
+                 {"doc_no": "222", "rev": "002", "sheet": "02", "index": None, "description": "Other sheet"},
+                 {"doc_no": "333", "rev": "003", "sheet": "01", "index": None, "description": "Third"}],
             ]
             reference_inputs = []
             temporary_inputs = []
@@ -203,8 +212,10 @@ class ExtractionTests(unittest.TestCase):
             self.assertEqual(Path(calls[2][-1]).parent, ticket_folder)
             self.assertEqual(calls[3][1], str(wrapper.DOWNLOADER / "tc_hks.cjs"))
             self.assertEqual(calls[3][3:], [str(credentials), "--output", str(ticket_folder / "references")])
-            expected = [{"doc_no": "111", "rev": "001"}, {"doc_no": "222", "rev": "002"},
-                        {"doc_no": "333", "rev": "003"}]
+            expected = [{"doc_no": "111", "rev": "001", "sheet": "01"},
+                        {"doc_no": "222", "rev": "002", "sheet": "002"},
+                        {"doc_no": "222", "rev": "002", "sheet": "02"},
+                        {"doc_no": "333", "rev": "003", "sheet": "01"}]
             self.assertEqual(reference_inputs, [expected, expected])
             self.assertTrue(all(not path.exists() for path in temporary_inputs))
             self.assertFalse(any(path.name.startswith(".reference-finder-") for path in ticket_folder.iterdir()))
@@ -213,7 +224,7 @@ class ExtractionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory)
             (output / "references.json").write_text(json.dumps([
-                {"doc_no": "123", "rev": "001", "index": 1, "description": "Example"},
+                {"doc_no": "123", "rev": "001", "sheet": "01", "index": 1, "description": "Example"},
             ]), encoding="utf-8")
             temporary_inputs = []
 
@@ -229,7 +240,10 @@ class ExtractionTests(unittest.TestCase):
     def test_invalid_reference_download_input_is_reported(self):
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory)
-            for value in ([], [{"doc_no": "123"}], [{"doc_no": "123456789", "rev": "001"}]):
+            for value in ([], [{"doc_no": "123"}],
+                          [{"doc_no": "123456789", "rev": "001", "sheet": "01"}],
+                          [{"doc_no": "123", "rev": "001"}],
+                          [{"doc_no": "123", "rev": "001", "sheet": " 02"}]):
                 with self.subTest(value=value):
                     (output / "references.json").write_text(json.dumps(value), encoding="utf-8")
                     with self.assertRaises(wrapper.WrapperError):

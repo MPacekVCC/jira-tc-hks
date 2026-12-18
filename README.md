@@ -10,7 +10,8 @@ Edge, Jira access, and Teamcenter access.
 2. Install Playwright in the `tc-hks` directory as described in its README.
 3. To use optional reference processing, place the
    `MPacekVCC/reference-finder` checkout in `reference-finder` beside the
-   wrapper, with its Extractor checkout at `reference-finder\Extractor`.
+   wrapper, at commit `84cf08c` or newer with sheet support, with its Extractor
+   checkout at `reference-finder\Extractor`.
    reference-finder requires Node.js 22.18 or newer. Its current repository
    does not include an Extractor gitlink, so initialize that checkout
    separately, then install its pinned dependencies from that directory:
@@ -40,7 +41,7 @@ repository, ensure Git ignores it. The folder contains `document.json`,
 wrapper replaces both JSON files on each run; tc-hks does not overwrite existing
 downloads.
 
-Add `--references` to find and download references after tc-hks completes:
+Add `-r` or `--references` to find and download references after tc-hks completes:
 
 ```powershell
 python .\jira_tc_hks.py PROJECT-123 --references
@@ -55,7 +56,7 @@ overwrites colliding generated files. A missing or ambiguous file match is
 reported as an error. The option requires the local reference-finder and
 Extractor checkouts described above.
 
-After extraction, tc-hks downloads each unique reference document and revision
+After extraction, tc-hks downloads each unique reference document, revision and sheet
 to the ticket folder's `references` subfolder, using the same credentials.
 The wrapper removes the temporary download list afterward; `references.json`
 remains unchanged. The reference download has its own summary, does not
@@ -77,8 +78,12 @@ Filenames must have the form `NOTE-TYPE-DOCUMENT-SHEET-REVISION` using `-` or
 `_` separators. TYPE is three or four letters; document number, sheet and
 revision are digits. The document number can have at most eight digits, and the
 revision at most three; shorter revisions are padded with leading zeros.
-Optional suffixes are ignored. Duplicate document and revision pairs are
-downloaded once. At least one matching filename is required.
+Optional suffixes are ignored. Sheet values retain their leading zeros. Duplicate
+document, revision and sheet combinations are downloaded once; different sheets
+are downloaded separately. The wrapper writes these fields to `document.json`
+and the temporary reference download list. Reference-finder must provide a
+nonempty `sheet` field for each reference. At least one matching filename is
+required.
 
 `metadata.json` contains a `review_id` made from the ticket key without
 non-alphanumeric characters followed by the UTC timestamp in
