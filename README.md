@@ -1,12 +1,13 @@
 # Jira Teamcenter downloader
 
-The wrapper reads a Jira ticket description and sends its NOTE document numbers
-and revisions to tc-hks. It requires Windows, Python, Git, Node.js, Microsoft
-Edge, Jira access, and Teamcenter access.
+The wrapper uses jira-tc-extractor to read a Jira ticket description and sends
+its NOTE document numbers and revisions to tc-hks. It requires Windows, Python,
+Git, Node.js, Microsoft Edge, Jira access, and Teamcenter access.
 
 ## Setup
 
-1. Initialize the downloader: `git submodule update --init tc-hks`.
+1. Initialize the extractor and downloader:
+   `git submodule update --init jira-tc-extractor tc-hks`.
 2. Install Playwright in the `tc-hks` directory as described in its README.
 3. To use optional reference processing, place the
    `MPacekVCC/reference-finder` checkout in `reference-finder` beside the
@@ -21,9 +22,9 @@ Edge, Jira access, and Teamcenter access.
    npm ci --omit=optional --ignore-scripts --no-audit --no-fund --cache ".\.npm-cache"
    Pop-Location
    ```
-4. Place the Jira Cloud credentials in `private.jira.json` beside the wrapper.
-   The file uses the `jira_url`, `email`, and `api_key` fields from VIRA stats.
-   It contains a plaintext token, is ignored by Git, and must be kept private.
+4. Place the Jira Cloud credentials in `jira-tc-extractor\private.jira.json`.
+   Use `jira-tc-extractor\credentials.example.json` as a template. The file
+   contains a plaintext token, is ignored by Git, and must be kept private.
 5. Place the separate Teamcenter credentials in `private.tc_cred.json` beside
    the wrapper, using the format described in the tc-hks README. The file
    contains a plaintext password, is ignored by Git, and must be kept private.
@@ -39,7 +40,9 @@ ticket key becomes the output folder name. If the output folder is inside this
 repository, ensure Git ignores it. The folder contains `document.json`,
 `metadata.json`, the downloaded files, and the tc-hks download summary. The
 wrapper replaces both JSON files on each run; tc-hks does not overwrite existing
-downloads.
+downloads. The extractor first writes a combined `document.json` in a temporary
+directory; the wrapper adds the review ID and writes the two files in the ticket
+folder before starting tc-hks.
 
 Add `-r` or `--references` to find and download references after tc-hks completes:
 

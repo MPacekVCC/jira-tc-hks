@@ -1,5 +1,5 @@
 import argparse
-import base64
+import importlib.util
 import json
 import re
 import shutil
@@ -8,114 +8,42 @@ import sys
 import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
-from urllib.error import HTTPError, URLError
-from urllib.parse import quote, urlsplit
-from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 
 ROOT = Path(__file__).resolve().parent
 DOWNLOADER = ROOT / "tc-hks"
 REFERENCE_FINDER = ROOT / "reference-finder" / "reference-finder.mjs"
-FILENAME = re.compile(
-    r"(?<![A-Za-z0-9_])NOTE[-_](?P<type>[A-Za-z]{3,4})[-_]"
-    r"(?P<number>[0-9]+)[-_](?P<sheet>[0-9]+)[-_](?P<revision>[0-9]+)(?![A-Za-z0-9])",
-    re.IGNORECASE,
-)
-BLOCKS = {"paragraph", "heading", "codeBlock", "blockquote", "listItem", "tableCell", "tableHeader"}
+EXTRACTOR = ROOT / "jira-tc-extractor" / "jira_tc_extractor.py"
 
 
 class WrapperError(Exception):
     pass
 
 
-class NoRedirect(HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
+def load_extractor():
+    if not EXTRACTOR.is_file():
         return None
+    spec = importlib.util.spec_from_file_location("jira_tc_extractor", EXTRACTOR)
+    if spec is None or spec.loader is None:
+        raise ImportError("Cannot load the jira-tc-extractor submodule.")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
-def description_text(value):
-    if isinstance(value, str):
-        return value
-    if not isinstance(value, dict):
-        raise WrapperError("Jira returned a missing or unsupported description.")
-
-    def render(node):
-        if not isinstance(node, dict):
-            raise WrapperError("Jira returned an invalid description node.")
-        node_type = node.get("type")
-        if node_type == "text":
-            text = node.get("text")
-            if not isinstance(text, str):
-                raise WrapperError("Jira returned an invalid description text node.")
-            return text
-        if node_type == "hardBreak":
-            return "\n"
-        content = node.get("content", [])
-        if not isinstance(content, list):
-            raise WrapperError("Jira returned invalid description content.")
-        result = "".join(render(child) for child in content)
-        return result + "\n" if node_type in BLOCKS else result
-
-    return render(value)
+extractor = load_extractor()
 
 
-def document_matches(description):
-    matches = []
-    for match in FILENAME.finditer(description_text(description)):
-        number, revision = match.group("number", "revision")
-        if len(number) > 8 or len(revision) > 3:
-            raise WrapperError("A NOTE filename has a document number longer than eight digits or a revision longer than three digits.")
-        matches.append((match, number, revision.zfill(3)))
-    if not matches:
-        raise WrapperError("No matching NOTE filenames were found in the Jira description.")
-    return matches
-
-
-def documents_from_matches(matches):
-    documents = []
-    seen = set()
-    for match, number, revision in matches:
-        identity = (number, revision, match.group("sheet"))
-        if identity not in seen:
-            seen.add(identity)
-            documents.append({"doc_no": number, "rev": revision, "sheet": identity[2]})
-    return documents
-
-
-def extract_documents(description):
-    return documents_from_matches(document_matches(description))
-
-
-def create_metadata(key, matches):
-    documents = []
-    seen = set()
-    for match, number, revision in matches:
-        if match.group("type").upper() == "WPRR":
-            text = match.string
-            start = text.rfind("\n", 0, match.start()) + 1
-            end = text.find("\n", match.end())
-            line = text[start:end if end != -1 else len(text)].upper()
-            purposes = [purpose for purpose in ("VR", "CR") if purpose in line]
-        else:
-            purposes = ["Target"]
-        for purpose in purposes:
-            name = match.group(0)
-            identity = (name, purpose)
-            if identity not in seen:
-                seen.add(identity)
-                documents.append({
-                    "doc_no": number,
-                    "rev": revision,
-                    "purpose": purpose,
-                    "full_document_name": name,
-                })
+def create_metadata(key, documents):
     now = datetime.now(timezone.utc)
     timestamp = now.strftime("%Y%m%d%H%M%S") + f"{now.microsecond // 1000:03d}"
     return {"review_id": re.sub(r"[^A-Za-z0-9]", "", key) + timestamp, "documents": documents}
 
 
 def normalized_document_name(value):
-    match = FILENAME.fullmatch(value)
+    if extractor is None:
+        raise WrapperError("The jira-tc-extractor submodule is not initialized. Run: git submodule update --init jira-tc-extractor")
+    match = extractor.FILENAME.fullmatch(value)
     if match is None:
         return None
     return re.sub(r"[-_]", "-", match.group(0)).casefold()
@@ -159,7 +87,7 @@ def run_reference_finder(output):
     for name, normalized in targets:
         matches = []
         for path in downloaded_files:
-            filename_match = FILENAME.match(path.name)
+            filename_match = extractor.FILENAME.match(path.name)
             if filename_match is not None and normalized_document_name(filename_match.group(0)) == normalized:
                 matches.append(path)
         if not matches:
@@ -247,43 +175,6 @@ def download_references(output, credentials):
         raise WrapperError("Cannot create or clean up the temporary reference download input.") from exc
 
 
-def fetch_description(key):
-    try:
-        credentials = json.loads((ROOT / "private.jira.json").read_text(encoding="utf-8"))
-    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
-        raise WrapperError("Cannot read private.jira.json. Check the file and its JSON syntax.") from exc
-    if not isinstance(credentials, dict) or any(
-        not isinstance(credentials.get(field), str) or not credentials[field].strip()
-        for field in ("jira_url", "email", "api_key")
-    ):
-        raise WrapperError("Jira credentials require jira_url, email and api_key.")
-    url = urlsplit(credentials["jira_url"].strip())
-    if (url.scheme != "https" or not url.hostname or url.username or url.password
-            or url.path not in ("", "/") or url.query or url.fragment):
-        raise WrapperError("jira_url must be an HTTPS Jira Cloud site URL without a path or embedded credentials.")
-    secret = f'{credentials["email"].strip()}:{credentials["api_key"].strip()}'
-    authorization = base64.b64encode(secret.encode("utf-8")).decode("ascii")
-    request = Request(
-        credentials["jira_url"].strip().rstrip("/") + "/rest/api/3/issue/"
-        + quote(key, safe="") + "?fields=description",
-        headers={"Authorization": "Basic " + authorization, "Accept": "application/json"},
-    )
-    try:
-        with build_opener(NoRedirect()).open(request, timeout=60) as response:
-            issue = json.load(response)
-    except HTTPError as exc:
-        status = exc.code
-        exc.close()
-        raise WrapperError(f"Jira returned HTTP {status}; check the ticket key, credentials and access.") from exc
-    except (URLError, TimeoutError, OSError) as exc:
-        raise WrapperError("Cannot reach Jira securely; check your network and trusted certificates.") from exc
-    except (ValueError, UnicodeError) as exc:
-        raise WrapperError("Jira returned an invalid JSON response.") from exc
-    if not isinstance(issue, dict) or not isinstance(issue.get("fields"), dict):
-        raise WrapperError("Jira returned an invalid issue response.")
-    return issue["fields"].get("description")
-
-
 def git(*args, capture=False):
     try:
         result = subprocess.run(
@@ -328,10 +219,35 @@ def main():
     if not re.fullmatch(r"[A-Z][A-Z0-9_]*-[0-9]+", key):
         raise WrapperError("The Jira key must have the form PROJECT-123.")
 
-    description = fetch_description(key)
-    matches = document_matches(description)
-    documents = documents_from_matches(matches)
-    metadata = create_metadata(key, matches)
+    if extractor is None:
+        raise WrapperError("The jira-tc-extractor submodule is not initialized. Run: git submodule update --init jira-tc-extractor")
+    try:
+        with tempfile.TemporaryDirectory(prefix="jira-tc-extractor-") as directory:
+            try:
+                extractor.extract_issue(key, Path(directory))
+            except extractor.ExtractorError as exc:
+                raise WrapperError(str(exc)) from exc
+            try:
+                result = json.loads((Path(directory) / "document.json").read_text(encoding="utf-8"))
+            except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+                raise WrapperError("Cannot read jira-tc-extractor document.json.") from exc
+    except OSError as exc:
+        raise WrapperError("Cannot create or clean up the temporary extractor output.") from exc
+    if not isinstance(result, dict):
+        raise WrapperError("jira-tc-extractor document.json has an invalid structure.")
+    documents = result.get("documents")
+    metadata_documents = result.get("metadata_documents")
+    if (not isinstance(documents, list) or not documents or not isinstance(metadata_documents, list)
+            or any(not isinstance(document, dict) or any(
+                not isinstance(document.get(field), str) or not document[field]
+                for field in ("doc_no", "rev", "sheet")
+            ) for document in documents)
+            or any(not isinstance(document, dict) or any(
+                not isinstance(document.get(field), str) or not document[field]
+                for field in ("doc_no", "rev", "purpose", "full_document_name")
+            ) or document["purpose"] not in ("Target", "VR", "CR") for document in metadata_documents)):
+        raise WrapperError("jira-tc-extractor document.json has an invalid structure.")
+    metadata = create_metadata(key, metadata_documents)
     update_downloader()
     output = args.output.resolve() / key
     try:

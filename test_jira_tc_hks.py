@@ -27,28 +27,28 @@ class ExtractionTests(unittest.TestCase):
                 ]},
             ],
         }
-        self.assertEqual(wrapper.extract_documents(description), [
+        self.assertEqual(wrapper.extractor.documents_from_matches(wrapper.extractor.document_matches(description)), [
             {"doc_no": "34552040", "rev": "002", "sheet": "01"},
             {"doc_no": "34214674", "rev": "007", "sheet": "01"},
             {"doc_no": "34409523", "rev": "009", "sheet": "01"},
         ])
 
     def test_extract_documents_keeps_distinct_sheets_and_leading_zeros(self):
-        self.assertEqual(wrapper.extract_documents(
+        self.assertEqual(wrapper.extractor.documents_from_matches(wrapper.extractor.document_matches(
             "NOTE-ABC-123-01-2 NOTE-ABC-123-002-2 NOTE_ABC_123_01_002"
-        ), [
+        )), [
             {"doc_no": "123", "rev": "002", "sheet": "01"},
             {"doc_no": "123", "rev": "002", "sheet": "002"},
         ])
 
     def test_invalid_or_missing_documents_fail(self):
         for description in ("nothing here", "NOTE-SACA-123456789-01-2", "NOTE-SACA-12345678-01-1234"):
-            with self.subTest(description=description), self.assertRaises(wrapper.WrapperError):
-                wrapper.extract_documents(description)
+            with self.subTest(description=description), self.assertRaises(wrapper.extractor.ExtractorError):
+                wrapper.extractor.document_matches(description)
 
     def test_three_letter_document_type_is_accepted(self):
         self.assertEqual(
-            wrapper.extract_documents("NOTE-ABC-123456-01-2"),
+            wrapper.extractor.documents_from_matches(wrapper.extractor.document_matches("NOTE-ABC-123456-01-2")),
             [{"doc_no": "123456", "rev": "002", "sheet": "01"}],
         )
 
@@ -61,7 +61,8 @@ class ExtractionTests(unittest.TestCase):
             "NOTE-WPRR-34214677-01-1\n"
             "NOTE-TESC-34409523-01-9\n"
         )
-        metadata = wrapper.create_metadata("TEST-123", wrapper.document_matches(description))
+        matches = wrapper.extractor.document_matches(description)
+        metadata = wrapper.create_metadata("TEST-123", wrapper.extractor.metadata_documents_from_matches(matches))
         self.assertEqual(metadata["documents"], [
             {"doc_no": "34409523", "rev": "009", "purpose": "Target",
              "full_document_name": "NOTE-TESC-34409523-01-9"},
@@ -76,11 +77,12 @@ class ExtractionTests(unittest.TestCase):
         ])
 
     def test_metadata_allows_missing_categories_and_formats_review_id(self):
-        matches = wrapper.document_matches("NOTE-WPRR-34214677-01-1")
+        matches = wrapper.extractor.document_matches("NOTE-WPRR-34214677-01-1")
+        documents = wrapper.extractor.metadata_documents_from_matches(matches)
         with patch.object(wrapper, "datetime") as clock:
             clock.now.return_value = datetime(2026, 12, 16, 10, 15, 30, 123987, tzinfo=timezone.utc)
-            first = wrapper.create_metadata("TEST_A-123", matches)
-            second = wrapper.create_metadata("TEST_A-123", matches)
+            first = wrapper.create_metadata("TEST_A-123", documents)
+            second = wrapper.create_metadata("TEST_A-123", documents)
         clock.now.assert_called_with(timezone.utc)
         self.assertEqual(first["documents"], [])
         self.assertEqual(first["review_id"], "TESTA12320261216101530123")
@@ -90,7 +92,7 @@ class ExtractionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             arguments = ["jira_tc_hks.py", "TEST-123", "--output", directory]
             with patch.object(wrapper.sys, "argv", arguments), \
-                    patch.object(wrapper, "fetch_description", return_value="NOTE-QDFM-34496124-002-2"), \
+                    patch.object(wrapper.extractor, "fetch_description", return_value="NOTE-QDFM-34496124-002-2"), \
                     patch.object(wrapper, "update_downloader"), \
                     patch.object(wrapper.subprocess, "run") as run:
                 run.return_value.returncode = 0
@@ -110,7 +112,7 @@ class ExtractionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             arguments = ["jira_tc_hks.py", "TEST-123", "--output", directory]
             with patch.object(wrapper.sys, "argv", arguments), \
-                    patch.object(wrapper, "fetch_description", side_effect=[
+                    patch.object(wrapper.extractor, "fetch_description", side_effect=[
                         "NOTE-QDFM-34496124-01-2", "VR NOTE-WPRR-34214674-01-7",
                     ]), \
                     patch.object(wrapper, "update_downloader"), \
@@ -130,7 +132,7 @@ class ExtractionTests(unittest.TestCase):
             root = Path(directory)
             with patch.object(wrapper, "ROOT", root), \
                     patch.object(wrapper.sys, "argv", ["jira_tc_hks.py", "TEST-123"]), \
-                    patch.object(wrapper, "fetch_description", return_value="NOTE-QDFM-34496124-01-2"), \
+                    patch.object(wrapper.extractor, "fetch_description", return_value="NOTE-QDFM-34496124-01-2"), \
                     patch.object(wrapper, "update_downloader"), \
                     patch.object(wrapper.subprocess, "run") as run:
                 run.return_value.returncode = 0
@@ -139,6 +141,34 @@ class ExtractionTests(unittest.TestCase):
                 self.assertTrue((output / "document.json").is_file())
                 self.assertEqual(run.call_args.args[0][-3:],
                                  [str(root / "private.tc_cred.json"), "--output", str(output)])
+
+    def test_missing_extractor_reports_initialization_requirement(self):
+        with patch.object(wrapper.sys, "argv", ["jira_tc_hks.py", "TEST-123"]), \
+                patch.object(wrapper, "extractor", None):
+            with self.assertRaisesRegex(wrapper.WrapperError, "submodule is not initialized"):
+                wrapper.main()
+
+    def test_jira_error_is_reported_before_downloader_update(self):
+        error = wrapper.extractor.ExtractorError("Cannot read Jira credentials.")
+        with patch.object(wrapper.sys, "argv", ["jira_tc_hks.py", "TEST-123"]), \
+                patch.object(wrapper.extractor, "fetch_description", side_effect=error), \
+                patch.object(wrapper, "update_downloader") as update:
+            with self.assertRaisesRegex(wrapper.WrapperError, "Cannot read Jira credentials"):
+                wrapper.main()
+            update.assert_not_called()
+
+    def test_invalid_extractor_output_does_not_start_downloader(self):
+        with tempfile.TemporaryDirectory() as directory:
+            def extract(key, output):
+                output.mkdir(parents=True, exist_ok=True)
+                (output / "document.json").write_text('{"documents": []}', encoding="utf-8")
+
+            arguments = ["jira_tc_hks.py", "TEST-123", "--output", directory]
+            with patch.object(wrapper.sys, "argv", arguments), \
+                    patch.object(wrapper, "update_downloader"), \
+                    patch.object(wrapper.extractor, "extract_issue", side_effect=extract):
+                with self.assertRaisesRegex(wrapper.WrapperError, "invalid structure"):
+                    wrapper.main()
 
     def test_references_run_after_download_for_each_target_in_ticket_folder(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -184,7 +214,7 @@ class ExtractionTests(unittest.TestCase):
                 return SimpleNamespace(returncode=0)
 
             with patch.object(wrapper.sys, "argv", arguments), \
-                    patch.object(wrapper, "fetch_description", return_value=(
+                    patch.object(wrapper.extractor, "fetch_description", return_value=(
                         "NOTE-TESC-34409523-01-9\nNOTE-ABCD-12345-01-2"
                     )), \
                     patch.object(wrapper, "update_downloader"), \
@@ -274,7 +304,7 @@ class ExtractionTests(unittest.TestCase):
             reference_finder.write_text("", encoding="utf-8")
             arguments = ["jira_tc_hks.py", "TEST-123", "--output", directory, "--references"]
             with patch.object(wrapper.sys, "argv", arguments), \
-                    patch.object(wrapper, "fetch_description", return_value="NOTE-QDFM-34496124-01-2"), \
+                    patch.object(wrapper.extractor, "fetch_description", return_value="NOTE-QDFM-34496124-01-2"), \
                     patch.object(wrapper, "update_downloader"), \
                     patch.object(wrapper, "REFERENCE_FINDER", reference_finder), \
                     patch.object(wrapper.subprocess, "run", return_value=SimpleNamespace(returncode=0)):
@@ -295,7 +325,7 @@ class ExtractionTests(unittest.TestCase):
                 return SimpleNamespace(returncode=4)
 
             with patch.object(wrapper.sys, "argv", arguments), \
-                    patch.object(wrapper, "fetch_description", return_value="NOTE-QDFM-34496124-01-2"), \
+                    patch.object(wrapper.extractor, "fetch_description", return_value="NOTE-QDFM-34496124-01-2"), \
                     patch.object(wrapper, "update_downloader"), \
                     patch.object(wrapper, "REFERENCE_FINDER", reference_finder), \
                     patch.object(wrapper.subprocess, "run", side_effect=run):

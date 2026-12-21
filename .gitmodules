@@ -6,3 +6,7 @@
 	path = reference-finder
 	url = https://github.com/MPacekVCC/reference-finder.git
 	branch = main
+[submodule "jira-tc-extractor"]
+	path = jira-tc-extractor
+	url = https://github.com/MPacekVCC/jira-tc-extractor.git
+	branch = main
