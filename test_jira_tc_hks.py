@@ -1,10 +1,12 @@
 import json
+import os
 import tempfile
 import unittest
 from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
+from urllib.error import HTTPError
 
 import jira_tc_hks as wrapper
 
@@ -157,9 +159,38 @@ class ExtractionTests(unittest.TestCase):
                 wrapper.main()
             update.assert_not_called()
 
+    def test_jira_credentials_come_from_current_working_directory(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            fallback = root / "extractor-private.json"
+            fallback.write_text(json.dumps({
+                "jira_url": "https://example.invalid", "email": "other", "api_key": "token",
+            }), encoding="utf-8")
+            original = Path.cwd()
+            try:
+                os.chdir(root)
+                with patch.object(wrapper.sys, "argv", ["jira_tc_hks.py", "TEST-123"]), \
+                        patch.object(wrapper.extractor, "DEFAULT_CREDENTIALS", fallback), \
+                        patch.object(wrapper.extractor, "build_opener") as opener:
+                    with self.assertRaisesRegex(wrapper.WrapperError, "Cannot read Jira credentials"):
+                        wrapper.main()
+                    opener.assert_not_called()
+                    (root / "private.jira.json").write_text(json.dumps({
+                        "jira_url": "https://example.invalid", "email": "working", "api_key": "token",
+                    }), encoding="utf-8")
+                    opener.return_value.open.side_effect = HTTPError(
+                        "https://example.invalid", 403, "Forbidden", {}, None,
+                    )
+                    with self.assertRaisesRegex(wrapper.WrapperError, "HTTP 403"):
+                        wrapper.main()
+                    request = opener.return_value.open.call_args.args[0]
+                    self.assertEqual(request.get_header("Authorization"), "Basic d29ya2luZzp0b2tlbg==")
+            finally:
+                os.chdir(original)
+
     def test_invalid_extractor_output_does_not_start_downloader(self):
         with tempfile.TemporaryDirectory() as directory:
-            def extract(key, output):
+            def extract(key, output, credentials_file):
                 output.mkdir(parents=True, exist_ok=True)
                 (output / "document.json").write_text('{"documents": []}', encoding="utf-8")
 

@@ -224,7 +224,7 @@ def main():
     try:
         with tempfile.TemporaryDirectory(prefix="jira-tc-extractor-") as directory:
             try:
-                extractor.extract_issue(key, Path(directory))
+                extractor.extract_issue(key, Path(directory), Path("private.jira.json"))
             except extractor.ExtractorError as exc:
                 raise WrapperError(str(exc)) from exc
             try:

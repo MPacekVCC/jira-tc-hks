@@ -22,9 +22,11 @@ Git, Node.js, Microsoft Edge, Jira access, and Teamcenter access.
    npm ci --omit=optional --ignore-scripts --no-audit --no-fund --cache ".\.npm-cache"
    Pop-Location
    ```
-4. Place the Jira Cloud credentials in `jira-tc-extractor\private.jira.json`.
-   Use `jira-tc-extractor\credentials.example.json` as a template. The file
-   contains a plaintext token, is ignored by Git, and must be kept private.
+4. Place the Jira Cloud credentials in `private.jira.json` in the current
+   working directory. Use `jira-tc-extractor\credentials.example.json` as a
+   template. The file contains a plaintext token and must be kept private.
+   The copy in the wrapper repository root is ignored by Git; protect and
+   exclude copies stored elsewhere.
 5. Place the separate Teamcenter credentials in `private.tc_cred.json` beside
    the wrapper, using the format described in the tc-hks README. The file
    contains a plaintext password, is ignored by Git, and must be kept private.
